@@ -2,6 +2,7 @@ package net.es.oscars.web;
 
 
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.DispatcherType;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 import net.es.oscars.app.props.AuthProperties;
@@ -96,7 +97,8 @@ public class SecurityConfig {
     public SecurityFilterChain rejectChain(HttpSecurity http) {
         return http.securityMatcher("/", "/*")
             .authorizeHttpRequests(authorize ->
-                authorize.anyRequest().denyAll()
+                authorize.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .anyRequest().denyAll()
             ).build();
     }
 
