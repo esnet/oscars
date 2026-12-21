@@ -13,11 +13,13 @@ import net.es.oscars.nsi.beans.NsiConnectionEventType;
 import net.es.oscars.nsi.beans.NsiErrors;
 import net.es.oscars.nsi.ent.NsiConnectionEvent;
 import net.es.oscars.nsi.svc.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 
 @Slf4j
 @Component
@@ -28,15 +30,22 @@ public class NsiProvider implements ConnectionProviderPort {
     private final NsiQueries nsiQueries;
     private final NsiNotifications nsiNotifications;
     private final NsiConnectionEventService nsiConnectionEventService;
+    private final Semaphore querySummaryPermits;
 
     public NsiProvider(NsiAsyncQueue queue, NsiMappingService nsiMappingService, NsiHeaderUtils nsiHeaderUtils,
-                       NsiQueries nsiQueries, NsiNotifications nsiNotifications, NsiConnectionEventService nsiConnectionEventService) {
+                       NsiQueries nsiQueries, NsiNotifications nsiNotifications,
+                       NsiConnectionEventService nsiConnectionEventService,
+                       @Value("${nsi.query-summary-sync.max-concurrent:0}") int maxConcurrentQuerySummaries) {
         this.queue = queue;
         this.nsiMappingService = nsiMappingService;
         this.nsiHeaderUtils = nsiHeaderUtils;
         this.nsiQueries = nsiQueries;
         this.nsiNotifications = nsiNotifications;
         this.nsiConnectionEventService = nsiConnectionEventService;
+        if (maxConcurrentQuerySummaries < 0) {
+            throw new IllegalArgumentException("nsi.query-summary-sync.max-concurrent must be non-negative");
+        }
+        this.querySummaryPermits = maxConcurrentQuerySummaries == 0 ? null : new Semaphore(maxConcurrentQuerySummaries);
     }
 
 /* ================================== RESERVE SECTION ==================================
@@ -194,9 +203,21 @@ public class NsiProvider implements ConnectionProviderPort {
             // we do not want to update the requester callback URL when
             // processing the header from this sync operation
             nsiHeaderUtils.processHeader(header.value, false);
-            QuerySummaryConfirmedType qsct = nsiQueries.querySummary(query, nsiMappingService.getInitialReserveMappings());
-            nsiHeaderUtils.makeResponseHeader(header.value);
-            return qsct;
+            if (querySummaryPermits != null && !querySummaryPermits.tryAcquire()) {
+                String message = "Too many concurrent NSI summary queries";
+                GenericErrorType fault = new GenericErrorType();
+                fault.setServiceException(nsiHeaderUtils.makeSvcExcpType(message, NsiErrors.UNAVAIL_ERROR, new ArrayList<>(), null));
+                throw new Error(message, fault);
+            }
+            try {
+                QuerySummaryConfirmedType result = nsiQueries.querySummary(query, nsiMappingService.getInitialReserveMappings());
+                nsiHeaderUtils.makeResponseHeader(header.value);
+                return result;
+            } finally {
+                if (querySummaryPermits != null) {
+                    querySummaryPermits.release();
+                }
+            }
 
         } catch (NsiException ex) {
             log.error(ex.getMessage(), ex);
