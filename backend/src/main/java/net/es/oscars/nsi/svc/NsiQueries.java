@@ -18,7 +18,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
-import java.util.stream.Collectors;
 
 @Component
 @Slf4j
@@ -80,31 +79,22 @@ public class NsiQueries {
     public QuerySummaryConfirmedType querySummary(QueryType query, Map<String, NsiMapping> initialReserveMappings) throws NsiInternalException {
 
         QuerySummaryConfirmedType qsct = new QuerySummaryConfirmedType();
-
-        qsct.setLastModified(nsiMappingService.getCalendar(Instant.now()));
-
-        // set last modified if it happens to be empty
-        nsiRepo.findAll().forEach(m -> {
-            if (m.getLastModified() == null) {
-                m.setLastModified(Instant.now());
-            }
-        });
-
+        Instant now = Instant.now();
+        qsct.setLastModified(nsiMappingService.getCalendar(now));
 
         Set<NsiMapping> mappings = new HashSet<>();
         if (query.getConnectionId().isEmpty() && query.getGlobalReservationId().isEmpty()) {
-            // empty query = find all
-            mappings.addAll(nsiRepo.findAll()
-                    .stream()
-                    .filter(m -> {
-                        if (m.getLifecycleState().equals(LifecycleStateEnumType.TERMINATED) || m.getLifecycleState().equals(LifecycleStateEnumType.FAILED)) {
-                            // filter out any in lifecycle TERMINATED or FAILED that haven't been modified in the last 1 hour
-                            return !m.getLastModified().isBefore(Instant.now().minus(1, ChronoUnit.HOURS));
-                        }
-
-                        return true;
-                    }).collect(Collectors.toSet())
-            );
+            Instant cutoff = now.minus(1, ChronoUnit.HOURS);
+            for (NsiMapping mapping : nsiRepo.findAll()) {
+                if (mapping.getLastModified() == null) {
+                    mapping.setLastModified(now);
+                }
+                LifecycleStateEnumType state = mapping.getLifecycleState();
+                boolean ended = state == LifecycleStateEnumType.TERMINATED || state == LifecycleStateEnumType.FAILED;
+                if (!ended || !mapping.getLastModified().isBefore(cutoff)) {
+                    mappings.add(mapping);
+                }
+            }
             // if there happens to be a mapping in-memory for an nsiConnectionId that is found in nsiRepo,
             // that means it has been processed so we will remove it from our map
             for (NsiMapping m : mappings) {
